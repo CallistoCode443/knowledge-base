@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+.idea/
+*.iml
+.vscode/
+*.log
+backend/target/
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+*.tsbuildinfo
+.DS_Store

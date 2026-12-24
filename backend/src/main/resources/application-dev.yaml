@@ -1,0 +1,11 @@
+server:
+  address: 127.0.0.1
+  port: 8080
+spring:
+  config:
+    import: optional:file:../.env[.properties]
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
