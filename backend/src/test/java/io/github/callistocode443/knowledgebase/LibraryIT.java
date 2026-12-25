@@ -9,6 +9,9 @@ import io.github.callistocode443.knowledgebase.security.TokenService;
 import io.github.callistocode443.knowledgebase.tag.TagService;
 import io.github.callistocode443.knowledgebase.user.UserProfile;
 import jakarta.servlet.http.Cookie;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import org.springframework.mock.web.MockMultipartFile;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -22,7 +25,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
-import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.request.AbstractMockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 
@@ -30,6 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -76,12 +80,14 @@ class LibraryIT {
         return new Cookie(AuthCookies.ACCESS, tokens.issue(id, sid).access());
     }
 
-    private ResultActions send(Cookie actor, MockHttpServletRequestBuilder request, String body) throws Exception {
+    private ResultActions send(Cookie actor, AbstractMockHttpServletRequestBuilder<?> request, String body) throws Exception {
         var response = mvc.perform(get("/api/v1/auth/csrf")).andReturn().getResponse();
         var csrf = json.readTree(response.getContentAsByteArray());
+        if (body != null) {
+            request.contentType("application/json").content(body);
+        }
         return mvc.perform(request.cookie(actor, response.getCookie("KB-XSRF-TOKEN"))
-                .header(csrf.get("headerName").asString(), csrf.get("token").asString())
-                .contentType("application/json").content(body));
+                .header(csrf.get("headerName").asString(), csrf.get("token").asString()));
     }
 
     @Test
@@ -214,5 +220,98 @@ class LibraryIT {
         assertThat(count("SELECT COUNT(*) FROM documents WHERE category_id IS NULL AND revision = 3")).isEqualTo(1000);
         assertThat(count("SELECT COUNT(*) FROM indexing_tasks WHERE target_revision = 3")).isEqualTo(1000);
         assertThat(count("SELECT COUNT(*) FROM document_versions")).isEqualTo(1000);
+    }
+
+    @Test
+    void fileAndJsonShareImportAndPreviewDoesNotPersist() throws Exception {
+        String body = "# Note\n\n**Hello**";
+        String raw = "---\ncategory: Work\ntags: [Java, JAVA]\nowner: 2\nvisibility: PUBLIC\n---\n" + body;
+        String preview = send(first, post(DOCS + "/preview"), json.writeValueAsString(Map.of("content", body)))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(count("SELECT count(*) FROM documents")).isZero();
+        var file = new MockMultipartFile("file", "test.md", "text/markdown", raw.getBytes(StandardCharsets.UTF_8));
+        send(first, multipart(DOCS + "/import").file(file), null)
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.title").value("Note"))
+                .andExpect(jsonPath("$.content").value(body)).andExpect(jsonPath("$.owner.id").value(1))
+                .andExpect(jsonPath("$.visibility").value("PRIVATE"))
+                .andExpect(jsonPath("$.html").value(json.readTree(preview).get("html").asString()));
+        send(first, post(DOCS), json.writeValueAsString(Map.of("content", raw)))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.category.name").value("Work"))
+                .andExpect(jsonPath("$.tags.length()").value(1));
+        assertThat(count("SELECT count(*) FROM documents")).isEqualTo(2);
+        assertThat(count("SELECT count(*) FROM categories")).isOne();
+        assertThat(count("SELECT count(*) FROM tags")).isOne();
+        send(first, multipart(DOCS + "/import").file(file).file(file), null).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void invalidImportRollsBack() throws Exception {
+        for (String tagsYaml : List.of("[ok, ' ']", "[" + "abc,".repeat(21) + "]")) {
+            String raw = "---\ncategory: Work\ntags: " + tagsYaml + "\n---\nbody";
+            send(first, post(DOCS), json.writeValueAsString(Map.of("content", raw))).andExpect(status().isBadRequest());
+        }
+        var tooBig = new MockMultipartFile("file", "test.md", null, new byte[5242881]);
+        send(first, multipart(DOCS + "/import").file(tooBig), null).andExpect(status().is(413));
+        var binary = new MockMultipartFile("file", "test.md", null, new byte[]{-1});
+        send(first, multipart(DOCS + "/import").file(binary), null).andExpect(status().isBadRequest());
+        var wrong = new MockMultipartFile("file", "test.txt", null, new byte[0]);
+        send(first, multipart(DOCS + "/import").file(wrong), null).andExpect(status().is(415));
+        assertThat(count("SELECT count(*) FROM categories")).isZero();
+        assertThat(count("SELECT count(*) FROM documents")).isZero();
+    }
+
+    @Test
+    void publishedHistoryIsPrivateAndRestoreKeepsCurrentMetadata() throws Exception {
+        long id = documents.create(alice, new DocumentInput("Old", "Body", null, List.of("old"))).id();
+        String path = DOCS + "/" + id;
+        mvc.perform(get(path).cookie(other)).andExpect(status().isNotFound());
+        send(first, patch(path + "/visibility"), "{\"visibility\":\"PUBLIC\",\"revision\":0}")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.versionNumber").value(1));
+        long category = categories.create(1, "Secret").id();
+        String edit = """
+                {"title":"New","content":"New body","categoryId":%d,"tags":["Alpha","Beta"],"revision":1}
+                """.formatted(category);
+        send(other, put(path), edit).andExpect(status().isForbidden());
+        send(first, put(path), edit).andExpect(status().isOk());
+        mvc.perform(get(path).cookie(other)).andExpect(jsonPath("$.title").value("New"))
+                .andExpect(jsonPath("$.category").doesNotExist()).andExpect(jsonPath("$.owner.email").doesNotExist())
+                .andExpect(jsonPath("$.versionNumber").doesNotExist());
+        mvc.perform(get(path + "/versions").cookie(other)).andExpect(status().isForbidden());
+        mvc.perform(get(path + "/versions/1").cookie(first)).andExpect(jsonPath("$.content").value("Body"));
+        mvc.perform(get(DOCS + "?scope=PUBLIC&tags=ALPHA&tags=beta").cookie(other))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].title").value("New"))
+                .andExpect(jsonPath("$.items[0].category").doesNotExist());
+        mvc.perform(get(DOCS + "?scope=PUBLIC&tags=alpha&tags=missing").cookie(other))
+                .andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get(DOCS + "?scope=PUBLIC&categoryId=1").cookie(first)).andExpect(status().isBadRequest());
+        String restore = path + "/versions/1/restore";
+        send(other, post(restore), "{\"revision\":2}").andExpect(status().isForbidden());
+        send(first, post(restore), "{\"revision\":1}").andExpect(status().isConflict());
+        send(first, post(restore), "{\"revision\":2}").andExpect(status().isOk())
+                .andExpect(jsonPath("$.tags[0]").value("alpha")).andExpect(jsonPath("$.category.id").value(category))
+                .andExpect(jsonPath("$.versionNumber").value(3)).andExpect(jsonPath("$.visibility").value("PUBLIC"));
+        mvc.perform(get(path).cookie(other)).andExpect(jsonPath("$.title").value("Old"))
+                .andExpect(jsonPath("$.content").value("Body"));
+        mvc.perform(get(path + "/versions?size=1").cookie(first)).andExpect(jsonPath("$.hasNext").value(true))
+                .andExpect(jsonPath("$.items[0].versionNumber").value(3));
+        send(first, patch(path + "/visibility"), "{\"visibility\":\"PRIVATE\",\"revision\":3}")
+                .andExpect(status().isOk());
+        mvc.perform(get(path).cookie(other)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void pagesUseStableOrderAndHalfOpenDates() throws Exception {
+        for (String title : List.of("A", "B", "C")) {
+            documents.create(alice, new DocumentInput(title, "x", null, null));
+        }
+        jdbc.update("UPDATE documents SET created_at = '2025-01-01T00:00:00Z'");
+        String query = DOCS + "?sort=CREATED_ASC&size=2&visibility=PRIVATE&createdFrom=2025-01-01T00:00:00Z";
+        mvc.perform(get(query).cookie(first)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].title").value("C")).andExpect(jsonPath("$.hasNext").value(true));
+        mvc.perform(get(query + "&page=1").cookie(first)).andExpect(jsonPath("$.items[0].title").value("A"))
+                .andExpect(jsonPath("$.hasNext").value(false));
+        mvc.perform(get(DOCS + "?createdTo=2025-01-01T00:00:00Z").cookie(first)).andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get(DOCS).cookie(other)).andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get(DOCS + "?size=101").cookie(first)).andExpect(status().isBadRequest());
     }
 }

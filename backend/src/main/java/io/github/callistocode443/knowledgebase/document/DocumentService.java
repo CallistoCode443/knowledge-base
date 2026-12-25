@@ -9,7 +9,8 @@ import io.github.callistocode443.knowledgebase.tag.TagService;
 import io.github.callistocode443.knowledgebase.tag.TagService.TagView;
 import io.github.callistocode443.knowledgebase.user.UserProfile;
 import io.github.callistocode443.knowledgebase.user.UserSummary;
-import java.nio.charset.StandardCharsets;
+import io.github.callistocode443.knowledgebase.markdown.MarkdownParser;
+import io.github.callistocode443.knowledgebase.user.UserService;
 import java.time.Clock;
 import java.util.List;
 import java.util.Objects;
@@ -29,13 +30,27 @@ public class DocumentService {
     private final TagService tags;
     private final IndexingTasks tasks;
     private final Clock clock;
+    private final MarkdownParser markdown;
+    private final UserService users;
+    private final DocumentQueries queries;
 
     public DocumentView create(UserProfile actor, DocumentInput input) {
-        String title = validate(input);
+        return create(actor, input, null);
+    }
+
+    DocumentView create(UserProfile actor, DocumentInput input, String filename) {
+        var parsed = markdown.read(input.content(), input.title(), filename);
+        var labels = input.tags() == null ? parsed.tags() : input.tags();
+        if (labels.size() > 20) {
+            throw invalid();
+        }
         var category = category(actor.id(), input.categoryId());
-        var resolved = tags.resolve(actor.id(), input.tags() == null ? List.of() : input.tags());
-        var doc = documents.saveAndFlush(new Document(actor.id(), input.categoryId(), title, input.content(),
-                clock.instant()));
+        if (category == null && parsed.category() != null) {
+            category = categories.resolve(actor.id(), parsed.category());
+        }
+        var resolved = tags.resolve(actor.id(), labels);
+        var doc = documents.saveAndFlush(new Document(actor.id(), category == null ? null : category.id(),
+                validateTitle(parsed.title()), parsed.body(), clock.instant()));
         relations.snapshot(doc);
         relations.replace(doc, resolved);
         enqueue(doc);
@@ -44,14 +59,18 @@ public class DocumentService {
 
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public DocumentView get(UserProfile actor, long id) {
-        var doc = owned(actor.id(), id);
+        var doc = accessible(actor.id(), id);
+        if (doc.getOwnerId() != actor.id()) {
+            return view(users.summary(doc.getOwnerId()), doc, null, relations.names(id), false);
+        }
         return view(actor, doc, category(actor.id(), doc.getCategoryId()), relations.names(id));
     }
 
     public DocumentView replace(UserProfile actor, long id, DocumentInput input, long revision) {
         var doc = owned(actor.id(), id);
         checkRevision(doc, revision);
-        String title = validate(input);
+        MarkdownParser.validate(input.content());
+        String title = validateTitle(input.title());
         var category = category(actor.id(), input.categoryId());
         var resolved = tags.resolve(actor.id(), input.tags());
         var names = names(resolved);
@@ -77,9 +96,52 @@ public class DocumentService {
         tasks.delete(new Target(id, owner, revision + 1, "PUBLIC".equals(doc.getVisibility())));
     }
 
+    DocumentView visibility(UserProfile actor, long id, Visibility value, long revision) {
+        var doc = owned(actor.id(), id);
+        checkRevision(doc, revision);
+        if (!doc.getVisibility().equals(value.name())) {
+            doc.publish(value, clock.instant());
+            documents.flush();
+            tasks.upsert(List.of(new Target(id, actor.id(), doc.getRevision(), true)));
+        }
+        return view(actor, doc, category(actor.id(), doc.getCategoryId()), relations.names(id));
+    }
+
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
+    Page<DocumentQueries.Version> history(long owner, long id, int page, int size) {
+        owned(owner, id);
+        return queries.history(id, page, size);
+    }
+
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
+    DocumentQueries.Version version(long owner, long id, int number) {
+        owned(owner, id);
+        return queries.version(id, number);
+    }
+
+    DocumentView restore(UserProfile actor, long id, int number, long revision) {
+        var doc = owned(actor.id(), id);
+        checkRevision(doc, revision);
+        var snapshot = queries.version(id, number);
+        doc.restore(snapshot.title(), snapshot.content(), clock.instant());
+        documents.flush();
+        relations.snapshot(doc);
+        enqueue(doc);
+        return view(actor, doc, category(actor.id(), doc.getCategoryId()), relations.names(id));
+    }
+
     private Document owned(long owner, long id) {
-        return documents.findByIdAndOwnerId(id, owner).orElseThrow(() ->
-                new ApiException(HttpStatus.NOT_FOUND, "DOCUMENT_NOT_FOUND", "Документ не найден."));
+        var doc = accessible(owner, id);
+        if (doc.getOwnerId() != owner) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "ACCESS_DENIED", "Доступно только владельцу.");
+        }
+        return doc;
+    }
+
+    private Document accessible(long owner, long id) {
+        return documents.findById(id)
+                .filter(doc -> doc.getOwnerId() == owner || "PUBLIC".equals(doc.getVisibility()))
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "DOCUMENT_NOT_FOUND", "Документ не найден."));
     }
 
     private CategoryView category(long owner, Long id) {
@@ -95,9 +157,15 @@ public class DocumentService {
         return tags.stream().map(TagView::name).toList();
     }
 
-    private static DocumentView view(UserProfile actor, Document doc, CategoryView category, List<String> tags) {
-        return new DocumentView(doc.getId(), new UserSummary(actor.id(), actor.username()), doc.getTitle(),
-                doc.getContent(), category, tags, doc.getVisibility(), doc.getVersionNumber(), doc.getRevision(),
+    private DocumentView view(UserProfile actor, Document doc, CategoryView category, List<String> tags) {
+        return view(new UserSummary(actor.id(), actor.username()), doc, category, tags, true);
+    }
+
+    private DocumentView view(UserSummary owner, Document doc, CategoryView category, List<String> tags,
+                              boolean includeVersion) {
+        return new DocumentView(doc.getId(), owner, doc.getTitle(),
+                doc.getContent(), markdown.render(doc.getContent()), category, tags, doc.getVisibility(),
+                includeVersion ? doc.getVersionNumber() : null, doc.getRevision(),
                 doc.getCreatedAt(), doc.getUpdatedAt());
     }
 
@@ -107,14 +175,10 @@ public class DocumentService {
         }
     }
 
-    private static String validate(DocumentInput input) {
-        String title = input.title() == null ? "Без названия" : input.title().strip();
-        if (title.isBlank() || title.codePointCount(0, title.length()) > 255 || title.contains("\0")
-                || input.content().contains("\0")) {
+    private static String validateTitle(String value) {
+        String title = value.strip();
+        if (title.isBlank() || title.codePointCount(0, title.length()) > 255 || title.contains("\0")) {
             throw invalid();
-        }
-        if (input.content().getBytes(StandardCharsets.UTF_8).length > 5 * 1024 * 1024) {
-            throw new ApiException(HttpStatus.CONTENT_TOO_LARGE, "DOCUMENT_TOO_LARGE", "Максимум 5 МБ.");
         }
         return title;
     }

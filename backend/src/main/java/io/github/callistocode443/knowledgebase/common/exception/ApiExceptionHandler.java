@@ -62,6 +62,12 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
             logger.error("Request failed: " + exception.getClass().getName());
             code = "INTERNAL_ERROR";
             problem.setDetail("Не удалось обработать запрос.");
+        } else if (status.value() == 413) {
+            code = "DOCUMENT_TOO_LARGE";
+            problem.setDetail("Максимум 5 МБ.");
+        } else if (status.value() == 415) {
+            code = "UNSUPPORTED_MEDIA_TYPE";
+            problem.setDetail("Проверьте формат запроса.");
         } else if (status.value() == 400) {
             code = "VALIDATION_FAILED";
             problem.setDetail("Проверьте параметры и тело запроса.");

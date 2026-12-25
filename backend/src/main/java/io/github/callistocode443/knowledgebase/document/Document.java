@@ -38,6 +38,18 @@ class Document {
         createdAt = updatedAt = now;
     }
 
+    void publish(Visibility value, Instant now) {
+        visibility = value.name();
+        updatedAt = now;
+    }
+
+    void restore(String title, String content, Instant now) {
+        this.title = title;
+        this.content = content;
+        versionNumber++;
+        updatedAt = now;
+    }
+
     boolean edit(String title, String content, Long categoryId, Instant now) {
         boolean snapshot = !this.title.equals(title) || !this.content.equals(content);
         if (snapshot) {

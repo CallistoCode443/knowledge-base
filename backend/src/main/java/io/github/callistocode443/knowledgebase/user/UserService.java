@@ -21,6 +21,10 @@ public class UserService {
     private final PasswordEncoder passwords;
     private final Clock clock;
 
+    public UserSummary summary(long id) {
+        return mapper.summary(users.getReferenceById(id));
+    }
+
     @Transactional
     public UserProfile register(String username, String email, String password) {
         checkLength(password);

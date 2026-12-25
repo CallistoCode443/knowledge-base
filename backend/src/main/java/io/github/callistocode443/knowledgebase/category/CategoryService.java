@@ -38,6 +38,18 @@ public class CategoryService {
                 .stream().findFirst().orElseThrow(CategoryService::missing);
     }
 
+    public CategoryView resolve(long owner, String input) {
+        var name = CatalogName.parse(input, 100);
+        var now = Timestamp.from(clock.instant());
+        return jdbc.queryForObject("""
+                INSERT INTO categories (owner_id, name, normalized_name, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (owner_id, normalized_name) DO UPDATE SET name = categories.name
+                RETURNING id, name
+                """, (rs, row) -> new CategoryView(rs.getLong(1), rs.getString(2)),
+                owner, name.value(), name.normalized(), now, now);
+    }
+
     public CategoryView create(long owner, String input) {
         var name = CatalogName.parse(input, 100);
         var now = Timestamp.from(clock.instant());

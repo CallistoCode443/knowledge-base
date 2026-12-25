@@ -47,6 +47,7 @@ class FoundationIT {
     @Test
     void exposesLocalApiDocsAndProbes() throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andExpect(jsonPath("$.openapi").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/documents/import'].post.requestBody.content['multipart/form-data'].schema.properties.file").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/auth/logout-all'].post").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/users/me'].patch").exists());
         mvc.perform(get("/swagger-ui/index.html")).andExpect(status().isOk());
