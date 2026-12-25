@@ -47,6 +47,9 @@ class FoundationIT {
     @Test
     void exposesLocalApiDocsAndProbes() throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andExpect(jsonPath("$.openapi").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/documents/import'].post.responses['201']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/documents'].post.security[0].csrf").isArray())
+                .andExpect(jsonPath("$.paths['/api/v1/documents'].post.security[0].access").isArray())
                 .andExpect(jsonPath("$.paths['/api/v1/documents/import'].post.requestBody.content['multipart/form-data'].schema.properties.file").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/auth/logout-all'].post").exists())
                 .andExpect(jsonPath("$.paths['/api/v1/users/me'].patch").exists());
