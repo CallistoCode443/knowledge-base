@@ -11,7 +11,7 @@ import org.testcontainers.containers.wait.strategy.Wait;
 public class ElasticTestConfig {
     @Bean
     GenericContainer<?> elastic() {
-        return new GenericContainer<>("docker.elastic.co/elasticsearch/elasticsearch:9.4.2")
+        return new GenericContainer<>("elasticsearch:9.6.0")
                 .withEnv("discovery.type", "single-node")
                 .withEnv("xpack.security.enabled", "false")
                 .withEnv("ES_JAVA_OPTS", "-Xms512m -Xmx512m")
