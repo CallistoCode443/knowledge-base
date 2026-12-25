@@ -12,14 +12,15 @@ import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
 @Repository
 @RequiredArgsConstructor
-class DocumentQueries {
+public class DocumentQueries {
     private final JdbcTemplate jdbc;
 
-    enum Scope { MY, PUBLIC }
+    public enum Scope { MY, PUBLIC }
     enum Sort {
         CREATED_ASC("created_at ASC"), CREATED_DESC("created_at DESC"),
         UPDATED_ASC("updated_at ASC"), UPDATED_DESC("updated_at DESC");
@@ -35,7 +36,7 @@ class DocumentQueries {
                   Instant createdFrom, Instant createdTo, Instant updatedFrom, Instant updatedTo, Sort sort) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    record Summary(long id, String title, UserSummary owner, List<String> tags, CategoryView category,
+    public record Summary(long id, String title, UserSummary owner, List<String> tags, CategoryView category,
                    String visibility, Instant createdAt, Instant updatedAt, long revision) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -46,15 +47,7 @@ class DocumentQueries {
         if (!mine && (filter.categoryId() != null || filter.visibility() != null)) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Личные фильтры доступны только в MY.");
         }
-        var sql = new StringBuilder("""
-                SELECT d.id, d.title, d.owner_id, u.username, d.visibility, d.created_at, d.updated_at,
-                       d.revision, c.id category_id, c.name category_name,
-                       ARRAY(SELECT t.name FROM document_tags dt JOIN tags t ON t.id = dt.tag_id
-                             WHERE dt.document_id = d.id ORDER BY t.name) labels
-                FROM documents d JOIN users u ON u.id = d.owner_id
-                LEFT JOIN categories c ON c.id = d.category_id
-                WHERE
-                """);
+        var sql = new StringBuilder(SUMMARY_SQL);
         var args = new ArrayList<Object>();
         if (mine) {
             sql.append("d.owner_id = ?");
@@ -86,14 +79,35 @@ class DocumentQueries {
         sql.append(" ORDER BY d.").append(sort.order).append(", d.id DESC LIMIT ? OFFSET ?");
         args.add(size + 1);
         args.add(Page.offset(page, size));
-        var rows = jdbc.query(sql.toString(), (rs, row) -> new Summary(rs.getLong("id"), rs.getString("title"),
+        return Page.of(jdbc.query(sql.toString(), summary(mine), args.toArray()), page, size);
+    }
+
+    private static final String SUMMARY_SQL = """
+                SELECT d.id, d.title, d.owner_id, u.username, d.visibility, d.created_at, d.updated_at,
+                       d.revision, c.id category_id, c.name category_name,
+                       ARRAY(SELECT t.name FROM document_tags dt JOIN tags t ON t.id = dt.tag_id
+                             WHERE dt.document_id = d.id ORDER BY t.name) labels
+                FROM documents d JOIN users u ON u.id = d.owner_id
+                LEFT JOIN categories c ON c.id = d.category_id
+                WHERE
+                """;
+
+    public List<Summary> accessible(long actor, Scope scope, Long[] ids) {
+        if (scope == Scope.PUBLIC) {
+            return jdbc.query(SUMMARY_SQL + " d.visibility = 'PUBLIC' AND d.id = ANY (?)",
+                    summary(false), (Object) ids);
+        }
+        return jdbc.query(SUMMARY_SQL + " d.owner_id = ? AND d.id = ANY (?)", summary(true), actor, ids);
+    }
+
+    private static RowMapper<Summary> summary(boolean mine) {
+        return (rs, row) -> new Summary(rs.getLong("id"), rs.getString("title"),
                 new UserSummary(rs.getLong("owner_id"), rs.getString("username")),
                 List.of((String[]) rs.getArray("labels").getArray()),
                 mine && rs.getObject("category_id") != null
                         ? new CategoryView(rs.getLong("category_id"), rs.getString("category_name")) : null,
                 rs.getString("visibility"), rs.getTimestamp("created_at").toInstant(),
-                rs.getTimestamp("updated_at").toInstant(), rs.getLong("revision")), args.toArray());
-        return Page.of(rows, page, size);
+                rs.getTimestamp("updated_at").toInstant(), rs.getLong("revision"));
     }
 
     private static void date(StringBuilder sql, List<Object> args, String condition, Instant date) {

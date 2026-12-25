@@ -15,39 +15,18 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.context.annotation.Bean;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.DynamicPropertyRegistrar;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.wait.strategy.Wait;
 
 import static io.github.callistocode443.knowledgebase.indexing.DocumentIndex.ALIAS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest(properties = {"indexing.scheduled=true", "indexing.interval-ms=3600000"})
-@Import({PostgresTestConfig.class, IndexingIT.Config.class})
+@AutoConfigureMockMvc
+@Import({PostgresTestConfig.class, ElasticTestConfig.class})
 class IndexingIT {
-    @TestConfiguration(proxyBeanMethods = false)
-    static class Config {
-        @Bean
-        GenericContainer<?> elastic() {
-            return new GenericContainer<>("docker.elastic.co/elasticsearch/elasticsearch:9.4.2")
-                    .withEnv("discovery.type", "single-node")
-                    .withEnv("xpack.security.enabled", "false")
-                    .withEnv("ES_JAVA_OPTS", "-Xms512m -Xmx512m")
-                    .withExposedPorts(9200).waitingFor(Wait.forHttp("/").forPort(9200));
-        }
-
-        @Bean
-        DynamicPropertyRegistrar address(GenericContainer<?> elastic) {
-            return registry -> registry.add("spring.elasticsearch.uris",
-                    () -> "http://" + elastic.getHost() + ":" + elastic.getMappedPort(9200));
-        }
-    }
-
     @Autowired private JdbcTemplate jdbc;
     @Autowired private ElasticsearchClient client;
     @Autowired private DocumentIndex index;
