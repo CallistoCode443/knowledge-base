@@ -2,15 +2,17 @@ package io.github.callistocode443.knowledgebase.search;
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import co.elastic.clients.elasticsearch._types.ElasticsearchException;
-import co.elastic.clients.elasticsearch.core.search.Hit;
 import co.elastic.clients.elasticsearch.core.search.HighlightField;
 import co.elastic.clients.util.NamedValue;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.github.callistocode443.knowledgebase.common.exception.ApiException;
-import io.github.callistocode443.knowledgebase.document.DocumentQueries;
 import io.github.callistocode443.knowledgebase.document.DocumentQueries.Summary;
+import io.github.callistocode443.knowledgebase.document.DocumentQueries;
 import io.github.callistocode443.knowledgebase.document.Page;
 import io.github.callistocode443.knowledgebase.indexing.IndexWorker;
+import io.github.callistocode443.knowledgebase.search.SearchCache.Batch;
+import io.github.callistocode443.knowledgebase.search.SearchCache.Candidate;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -29,6 +31,8 @@ class SearchService {
     private final ElasticsearchClient client;
     private final IndexWorker worker;
     private final DocumentQueries documents;
+    private final SearchCache cache;
+    private final MeterRegistry metrics;
 
     record Segment(String text, boolean matched) {}
 
@@ -36,6 +40,10 @@ class SearchService {
     record SearchHitView(Summary document, Double score, List<Segment> titleHighlight, List<List<Segment>> fragments) {}
 
     Page<SearchHitView> search(long actor, String input, SearchFilter filter, int page, int size) {
+        return metrics.timer("kb.search.duration").record(() -> execute(actor, input, filter, page, size));
+    }
+
+    private Page<SearchHitView> execute(long actor, String input, SearchFilter filter, int page, int size) {
         long offset = Page.offset(page, size);
         if (offset >= WINDOW) {
             throw SearchQuery.invalid("Достигнут предел выдачи. Уточните запрос.");
@@ -45,24 +53,27 @@ class SearchService {
         if (generation == null) {
             throw unavailable();
         }
-        String marker = UUID.randomUUID().toString();
         var items = new ArrayList<SearchHitView>();
         int end = (int) offset + size;
         int cursor = (int) offset;
         boolean next = false;
         while (cursor < WINDOW) {
             int limit = Math.min(WINDOW - cursor, cursor < end ? size + 1 : 100);
-            var hits = fetch(request, cursor, limit, marker);
+            int from = cursor;
+            var batch = from == offset
+                    ? cache.load(actor, request, filter, page, size, () -> fetch(request, from, limit))
+                    : fetch(request, from, limit);
+            var hits = batch.hits();
             if (hits.isEmpty()) {
                 break;
             }
-            var ids = hits.stream().map(h -> Long.valueOf(h.id())).toArray(Long[]::new);
+            var ids = hits.stream().map(Candidate::id).toArray(Long[]::new);
             var current = documents.accessible(actor, filter.scope(), ids).stream()
                     .collect(Collectors.toMap(Summary::id, Function.identity()));
             for (var hit : hits) {
                 int position = cursor++;
-                var doc = current.get(Long.valueOf(hit.id()));
-                if (doc == null || hit.version() == null || hit.version() != doc.revision() + 1
+                var doc = current.get(hit.id());
+                if (doc == null || hit.revision() != doc.revision()
                         || !within(doc.createdAt(), filter.createdFrom(), filter.createdTo())
                         || !within(doc.updatedAt(), filter.updatedFrom(), filter.updatedTo())) {
                     continue;
@@ -71,11 +82,8 @@ class SearchService {
                     next = true;
                     break;
                 }
-                var title = hit.highlight().getOrDefault("title", List.of());
-                var fragments = hit.highlight().getOrDefault("content", List.of()).stream()
-                        .limit(3).map(text -> segments(text, marker)).toList();
-                items.add(new SearchHitView(doc, hit.score(), title.isEmpty()
-                        ? List.of(new Segment(doc.title(), false)) : segments(title.getFirst(), marker), fragments));
+                items.add(new SearchHitView(doc, hit.score(), hit.title().isEmpty()
+                        ? List.of(new Segment(doc.title(), false)) : hit.title(), hit.fragments()));
             }
             if (next || hits.size() < limit) {
                 break;
@@ -92,11 +100,16 @@ class SearchService {
         return (from == null || !value.isBefore(from)) && (to == null || value.isBefore(to));
     }
 
-    private List<Hit<Void>> fetch(SearchQuery request, int from, int size, String marker) {
+    private Batch fetch(SearchQuery request, int from, int size) {
+        return metrics.timer("kb.search.elasticsearch.duration").record(() -> queryIndex(request, from, size));
+    }
+
+    private Batch queryIndex(SearchQuery request, int from, int size) {
+        String marker = UUID.randomUUID().toString();
         try {
             var response = client.search(s -> s.index("knowledge_documents").query(request.query())
                     .sort(request.order()).from(from).size(size).version(true).allowPartialSearchResults(false)
-                    .source(src -> src.fetch(false)).trackTotalHits(t -> t.enabled(false))
+                    .source(src -> src.fetch(false)).trackTotalHits(t -> t.enabled(true))
                     .highlight(h -> h.preTags(marker).postTags(marker).maxAnalyzedOffset(999999)
                             .fields(NamedValue.of("title", HighlightField.of(f -> f.numberOfFragments(0)
                                     .matchedFields("title.ru", "title.en"))))
@@ -105,7 +118,14 @@ class SearchService {
             if (response.timedOut()) {
                 throw unavailable();
             }
-            return response.hits().hits();
+            var candidates = response.hits().hits().stream().map(hit -> {
+                var title = hit.highlight().getOrDefault("title", List.of());
+                var fragments = hit.highlight().getOrDefault("content", List.of()).stream()
+                        .limit(3).map(text -> segments(text, marker)).toList();
+                return new Candidate(Long.parseLong(hit.id()), hit.version() - 1, hit.score(),
+                        title.isEmpty() ? List.of() : segments(title.getFirst(), marker), fragments);
+            }).toList();
+            return new Batch(candidates, response.hits().total().value());
         } catch (IOException | ElasticsearchException e) {
             throw unavailable();
         }

@@ -11,3 +11,9 @@ springdoc:
     enabled: true
 auth:
   secure-cookies: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics

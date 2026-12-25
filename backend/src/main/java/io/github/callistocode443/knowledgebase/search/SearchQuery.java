@@ -14,7 +14,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
 
-record SearchQuery(Query query, List<SortOptions> order) {
+record SearchQuery(Query query, List<SortOptions> order, List<String> words) {
     private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{N}_]+(?:\\.[\\p{L}\\p{N}_]+)*(?:\\+\\+|#)?");
     private static final List<String> FIELDS = List.of(
             "title^4", "title.en^4", "title.ru^4", "headings^3", "headings.en^3", "headings.ru^3",
@@ -60,7 +60,7 @@ record SearchQuery(Query query, List<SortOptions> order) {
             case UPDATED_ASC -> field("updatedAt", SortOrder.Asc);
             case UPDATED_DESC -> field("updatedAt", SortOrder.Desc);
         };
-        return new SearchQuery(query, List.of(primary, field("id", SortOrder.Desc)));
+        return new SearchQuery(query, List.of(primary, field("id", SortOrder.Desc)), words);
     }
 
     private static SortOptions field(String name, SortOrder order) {

@@ -2,7 +2,10 @@ package io.github.callistocode443.knowledgebase.indexing;
 
 import io.github.callistocode443.knowledgebase.indexing.IndexQueue.Job;
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import org.springframework.context.ApplicationEventPublisher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -15,16 +18,20 @@ import static io.github.callistocode443.knowledgebase.indexing.DocumentIndex.ALI
 public class IndexWorker {
     private final DocumentIndex index;
     private final IndexQueue queue;
+    private final ApplicationEventPublisher events;
     private volatile String readyIndex;
     private boolean catchingUp;
     private boolean checkAlias = true;
+
+    public record BatchVisible(Set<Long> owners, boolean publicChanged) {}
+    public record AliasChanged(String name) {}
 
     public String readyIndex() {
         return readyIndex;
     }
 
     // One writer per application. The same monitor protects maintenance and scheduled batches.
-    synchronized void tick() throws IOException {
+    public synchronized void tick() throws IOException {
         if (checkAlias) {
             String current = index.current();
             if (current == null) {
@@ -57,6 +64,18 @@ public class IndexWorker {
             jobs.forEach(job -> queue.fail(job, false, reason));
             log.warn("Index batch deferred, cause={}", reason);
             return;
+        }
+        var owners = new HashSet<Long>();
+        boolean publicChanged = false;
+        for (int i = 0; i < jobs.size(); i++) {
+            if (results.get(i).success()) {
+                owners.add(jobs.get(i).owner());
+                publicChanged |= jobs.get(i).invalidatePublic();
+            }
+        }
+        // Synchronous listeners invalidate the visible batch before its tasks are acknowledged.
+        if (!owners.isEmpty()) {
+            events.publishEvent(new BatchVisible(Set.copyOf(owners), publicChanged));
         }
         for (int i = 0; i < jobs.size(); i++) {
             var result = results.get(i);
@@ -97,6 +116,7 @@ public class IndexWorker {
             throw new IOException("Reindex count mismatch");
         }
         index.activate(old, next);
+        events.publishEvent(new AliasChanged(next));
         checkAlias = false;
         catchingUp = true;
         log.info("Activated index {}, replaying pending changes", next);

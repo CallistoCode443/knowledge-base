@@ -4,6 +4,13 @@ spring:
     connection-timeout: 2s
     socket-timeout: 15s
   data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 250ms
+      connect-timeout: 250ms
+      repositories:
+        enabled: false
     elasticsearch:
       repositories:
         enabled: false
@@ -51,3 +58,7 @@ indexing:
   interval-ms: ${INDEXING_INTERVAL_MS:1000}
   batch-size: ${INDEXING_BATCH_SIZE:100}
   batch-bytes: ${INDEXING_BATCH_BYTES:8388608}
+search:
+  cache:
+    ttl: ${SEARCH_CACHE_TTL:5m}
+    empty-ttl: ${SEARCH_CACHE_EMPTY_TTL:30s}

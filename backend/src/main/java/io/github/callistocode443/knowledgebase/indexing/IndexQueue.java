@@ -25,7 +25,8 @@ class IndexQueue {
                            String createdAt, String updatedAt, String title, List<String> tags,
                            List<String> headings, String content, String code) {}
 
-    record Job(long taskId, long id, long revision, int attempts, IndexedDocument source) {}
+    record Job(long taskId, long id, long revision, int attempts, long owner, boolean invalidatePublic,
+               IndexedDocument source) {}
 
     // Select the queue and its current document in one PostgreSQL snapshot.
     private static final String BATCH = """
@@ -43,6 +44,7 @@ class IndexQueue {
     List<Job> pending() {
         return read("""
                 SELECT q.id AS task_id, q.document_id, q.target_revision, q.attempts,
+                       q.owner_id AS task_owner, q.invalidate_public,
                        row_number() OVER (ORDER BY q.next_attempt_at, q.id) AS position,
                        coalesce(octet_length(d.content), 0) AS bytes
                 FROM indexing_tasks q LEFT JOIN documents d ON d.id = q.document_id
@@ -54,6 +56,7 @@ class IndexQueue {
     List<Job> scan(long cursor, long end) {
         return read("""
                 SELECT 0 AS task_id, id AS document_id, revision AS target_revision, 0 AS attempts,
+                       owner_id AS task_owner, false AS invalidate_public,
                        id AS position, octet_length(content) AS bytes
                 FROM documents WHERE id > ? AND id <= ? ORDER BY id LIMIT ?
                 """, cursor, end, Math.clamp(batchSize, 1, 100), Math.max(batchBytes, MarkdownParser.LIMIT));
@@ -77,7 +80,8 @@ class IndexQueue {
                         List.of((String[]) rs.getArray("labels").getArray()), fields.headings(), fields.text(),
                         fields.code());
             }
-            return new Job(rs.getLong("task_id"), id, revision, rs.getInt("attempts"), source);
+            return new Job(rs.getLong("task_id"), id, revision, rs.getInt("attempts"),
+                    rs.getLong("task_owner"), rs.getBoolean("invalidate_public"), source);
         }, args);
     }
 

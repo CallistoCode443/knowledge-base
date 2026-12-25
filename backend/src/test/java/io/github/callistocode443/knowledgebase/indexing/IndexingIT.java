@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -32,6 +33,7 @@ class IndexingIT {
     @Autowired private DocumentIndex index;
     @Autowired private IndexSchedule schedule;
     @Autowired private IndexQueue queue;
+    @Autowired private ApplicationEventPublisher events;
     @Autowired private DocumentService documents;
     private final UserProfile user = new UserProfile(1, "Alice", "alice@example.com", Instant.EPOCH);
 
@@ -42,7 +44,7 @@ class IndexingIT {
                 INSERT INTO users (id, username, email, password_hash, created_at, updated_at)
                 VALUES (1, 'Alice', 'alice@example.com', 'unused', now(), now())
                 """);
-        new IndexWorker(index, queue).rebuild();
+        new IndexWorker(index, queue, events).rebuild();
     }
 
     private long create(String title) {
@@ -69,7 +71,7 @@ class IndexingIT {
         var stale = queue.pending();
         documents.replace(user, id, new DocumentInput("New", "## Hello\n\n**текст**\n\n~~~\nC++\n~~~",
                 null, List.of("JAVA")), 0);
-        var worker = new IndexWorker(index, queue);
+        var worker = new IndexWorker(index, queue, events);
         worker.process(stale);
         assertThat(queue.outstanding()).isTrue();
         worker.tick();
@@ -93,7 +95,7 @@ class IndexingIT {
     void rebuildKeepsOldAliasOnFailureAndReplaysConcurrentChanges() throws IOException {
         long a = create("A");
         long b = create("B");
-        new IndexWorker(index, queue).tick();
+        new IndexWorker(index, queue, events).tick();
         String old = index.current();
         var broken = new DocumentIndex(client) {
             @Override
@@ -101,7 +103,7 @@ class IndexingIT {
                 return -1;
             }
         };
-        assertThatThrownBy(() -> new IndexWorker(broken, queue).rebuild()).isInstanceOf(IOException.class);
+        assertThatThrownBy(() -> new IndexWorker(broken, queue, events).rebuild()).isInstanceOf(IOException.class);
         assertThat(index.current()).isEqualTo(old);
         var concurrent = new DocumentIndex(client) {
             @Override
@@ -111,7 +113,7 @@ class IndexingIT {
                 super.activate(previous, next);
             }
         };
-        var worker = new IndexWorker(concurrent, queue);
+        var worker = new IndexWorker(concurrent, queue, events);
         worker.rebuild();
         assertThat(worker.readyIndex()).isEqualTo(index.current()).isNotEqualTo(old);
         assertThat(index.count(old)).isEqualTo(2);
@@ -132,7 +134,7 @@ class IndexingIT {
                         new Result(false, 429, "busy"));
             }
         };
-        new IndexWorker(partial, queue).tick();
+        new IndexWorker(partial, queue, events).tick();
         assertThat(jdbc.queryForList("SELECT status FROM indexing_tasks ORDER BY id", String.class))
                 .containsExactly("FAILED", "PENDING");
         assertThat(queue.pending()).isEmpty();
@@ -144,7 +146,7 @@ class IndexingIT {
                 throw new SocketTimeoutException();
             }
         };
-        new IndexWorker(timeout, queue).tick();
+        new IndexWorker(timeout, queue, events).tick();
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM indexing_tasks WHERE next_attempt_at - updated_at = interval '5 minutes'
                 AND last_error = 'SocketTimeoutException'
