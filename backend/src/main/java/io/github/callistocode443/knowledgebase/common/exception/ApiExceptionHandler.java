@@ -6,6 +6,7 @@ import java.util.List;
 
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -38,6 +39,12 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     protected ProblemDetail databaseUnavailable(HttpServletRequest request) {
         return handleApiError(new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "DATABASE_UNAVAILABLE",
                 "База данных временно недоступна."), request);
+    }
+
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    protected ProblemDetail staleRevision(HttpServletRequest request) {
+        return handleApiError(new ApiException(HttpStatus.CONFLICT, "REVISION_CONFLICT",
+                "Документ уже изменён."), request);
     }
 
     @ExceptionHandler(Exception.class)
