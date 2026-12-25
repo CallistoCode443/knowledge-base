@@ -48,7 +48,14 @@ try {
   });
   await expect(a.locator("article strong")).toHaveText("Spring");
   const url = a.url();
+  const dialog = a.getByRole("dialog", { name: "Опубликовать документ?" });
   await button(a, "Опубликовать").click();
+  await expect(dialog).toContainText(name);
+  await button(dialog, "Отмена").click();
+  await expect(dialog).toBeHidden();
+  await button(a, "Опубликовать").click();
+  await button(dialog, "Опубликовать").click();
+  await expect(dialog).toBeHidden();
   await expect(button(a, "Снять с публикации")).toBeVisible();
   await link(b, "Общая библиотека").click();
   await expect(async () => {

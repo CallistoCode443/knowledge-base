@@ -333,3 +333,15 @@ function matchesTag(tag: string) {
     </div></template
   >
 </template>
+
+<style scoped>
+.grid select,
+.grid input,
+.grid .p-multiselect,
+.grid button {
+  height: 3rem;
+}
+.grid .p-multiselect {
+  align-items: center;
+}
+</style>
