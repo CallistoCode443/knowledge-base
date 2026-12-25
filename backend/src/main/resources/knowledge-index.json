@@ -1,0 +1,42 @@
+{
+  "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "index.gc_deletes": "24h",
+    "analysis": {
+      "tokenizer": {
+        "technical": {"type": "pattern", "pattern": "[^\\p{L}\\p{N}_+#.]+|\\.(?![\\p{L}\\p{N}])"}
+      },
+      "filter": {"limit_length": {"type": "length", "max": 8192}},
+      "analyzer": {
+        "code_terms": {"type": "custom", "tokenizer": "technical", "filter": ["lowercase", "limit_length"]}
+      }
+    }
+  },
+  "mappings": {
+    "dynamic": "strict",
+    "properties": {
+      "id": {"type": "long"},
+      "ownerId": {"type": "long"},
+      "categoryId": {"type": "long"},
+      "revision": {"type": "long"},
+      "visibility": {"type": "keyword"},
+      "createdAt": {"type": "date"},
+      "updatedAt": {"type": "date"},
+      "tags": {"type": "keyword", "fields": {"text": {"type": "text"}}},
+      "code": {"type": "text", "analyzer": "code_terms"},
+      "title": {"type": "text", "fields": {
+        "ru": {"type": "text", "analyzer": "russian"},
+        "en": {"type": "text", "analyzer": "english"}
+      }},
+      "headings": {"type": "text", "fields": {
+        "ru": {"type": "text", "analyzer": "russian"},
+        "en": {"type": "text", "analyzer": "english"}
+      }},
+      "content": {"type": "text", "fields": {
+        "ru": {"type": "text", "analyzer": "russian"},
+        "en": {"type": "text", "analyzer": "english"}
+      }}
+    }
+  }
+}

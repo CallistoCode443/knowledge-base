@@ -1,4 +1,12 @@
 spring:
+  elasticsearch:
+    uris: http://localhost:${ELASTICSEARCH_PORT:9200}
+    connection-timeout: 2s
+    socket-timeout: 15s
+  data:
+    elasticsearch:
+      repositories:
+        enabled: false
   servlet:
     multipart:
       max-file-size: 5MB
@@ -39,3 +47,7 @@ springdoc:
 auth:
   jwt-secret: ${JWT_SECRET}
   secure-cookies: true
+indexing:
+  interval-ms: ${INDEXING_INTERVAL_MS:1000}
+  batch-size: ${INDEXING_BATCH_SIZE:100}
+  batch-bytes: ${INDEXING_BATCH_BYTES:8388608}
