@@ -8,6 +8,18 @@ export default [
   ...vue.configs["flat/essential"],
   {
     files: ["**/*.vue"],
-    languageOptions: { parserOptions: { parser: ts.parser } },
+    languageOptions: {
+      globals: {
+        confirm: "readonly",
+        AbortController: "readonly",
+        URLSearchParams: "readonly",
+        setTimeout: "readonly",
+        clearTimeout: "readonly",
+        Event: "readonly",
+        HTMLInputElement: "readonly",
+        FormData: "readonly",
+      },
+      parserOptions: { parser: ts.parser },
+    },
   },
 ];

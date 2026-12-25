@@ -10,10 +10,11 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
-import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionException;
 import org.springframework.web.servlet.HandlerExceptionResolver;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.WebUtils;
@@ -42,8 +43,10 @@ class AccessCookieFilter extends OncePerRequestFilter {
                 users.accessProfile(identity.userId(), identity.sessionId()).ifPresent(this::authenticate);
             } catch (ApiException invalid) {
                 request.setAttribute(FAILURE, invalid);
-            } catch (DataAccessResourceFailureException | CannotCreateTransactionException unavailable) {
-                errors.resolveException(request, response, null, unavailable);
+            } catch (DataAccessException | TransactionException unavailable) {
+                // A broken connection can also fail during rollback of the session lookup.
+                errors.resolveException(request, response, null, new ApiException(
+                        HttpStatus.SERVICE_UNAVAILABLE, "DATABASE_UNAVAILABLE", "База данных временно недоступна."));
                 return;
             }
         }

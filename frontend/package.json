@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test:e2e": "node e2e/smoke.mjs",
     "dev": "vite",
     "build": "vite build",
     "type-check": "vue-tsc --noEmit",
